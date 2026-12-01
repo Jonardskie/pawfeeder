@@ -117,29 +117,32 @@ function AdminActionCard({
 
 function compressQrToDataUrl(file) {
   return new Promise((resolve, reject) => {
-    const img = new Image()
-    const url = URL.createObjectURL(file)
-    img.onload = () => {
-      URL.revokeObjectURL(url)
-      const MAX_DIM = 450
-      const scale = Math.max(img.width, img.height) > MAX_DIM
-        ? MAX_DIM / Math.max(img.width, img.height)
-        : 1
-      const w = Math.round(img.width * scale)
-      const h = Math.round(img.height * scale)
-      const canvas = document.createElement('canvas')
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return reject(new Error('Canvas unavailable'))
-      ctx.drawImage(img, 0, 0, w, h)
-      resolve(canvas.toDataURL('image/jpeg', 0.85))
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Could not read image file.'))
+    reader.onload = () => {
+      const img = new Image()
+      img.onload = () => {
+        const MAX_DIM = 600
+        const scale = Math.max(img.width, img.height) > MAX_DIM
+          ? MAX_DIM / Math.max(img.width, img.height)
+          : 1
+        const w = Math.max(1, Math.round(img.width * scale))
+        const h = Math.max(1, Math.round(img.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return reject(new Error('Canvas unavailable'))
+        // Fill white background so transparent PNG QR codes don't turn black
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, w, h)
+        ctx.drawImage(img, 0, 0, w, h)
+        resolve(canvas.toDataURL('image/jpeg', 0.88))
+      }
+      img.onerror = () => reject(new Error('Unsupported or invalid image format. Try JPG or PNG.'))
+      img.src = reader.result
     }
-    img.onerror = () => {
-      URL.revokeObjectURL(url)
-      reject(new Error('Invalid image file'))
-    }
-    img.src = url
+    reader.readAsDataURL(file)
   })
 }
 
@@ -165,34 +168,22 @@ function GCashRecipientCard({ db }) {
     return () => unsub()
   }, [db])
 
-  const handleQrFile = async (e) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setErrMsg('')
-    try {
-      const compressed = await compressQrToDataUrl(file)
-      setQrDataUrl(compressed)
-    } catch (err) {
-      setErrMsg(err?.message || 'Could not load QR image.')
-    }
-  }
-
-  const handleSave = async (e) => {
-    e.preventDefault()
+  const saveGcashConfig = async (nextQr) => {
     setErrMsg('')
     const cleanNum = number.replace(/\D/g, '')
     const cleanName = maskedName.trim()
     if (!cleanName || cleanName.length < 2) {
       setErrMsg('Please enter the GCash account name.')
-      return
+      return false
     }
     if (!/^09\d{9}$/.test(cleanNum)) {
       setErrMsg('GCash number must be 11 digits starting with 09 (e.g. 09535497843).')
-      return
+      return false
     }
     if (!db) {
+      setErrMsg('Database not connected.')
       setSaveState(BTN.ERROR)
-      return
+      return false
     }
 
     setSaveState(BTN.SENDING)
@@ -200,17 +191,44 @@ function GCashRecipientCard({ db }) {
       await set(ref(db, 'feeder/unit001/config/gcash'), {
         maskedName: cleanName,
         number: cleanNum,
-        qrDataUrl: qrDataUrl || '',
+        qrDataUrl: nextQr ?? qrDataUrl ?? '',
         updatedAt: Date.now(),
       })
       setSaveState(BTN.DONE)
       setTimeout(() => setSaveState(BTN.IDLE), 3500)
+      return true
     } catch (err) {
       console.error(err)
-      setErrMsg('Failed to save to Firebase.')
+      setErrMsg(`Failed to save to Firebase: ${err?.message || 'Permission or network error'}`)
       setSaveState(BTN.ERROR)
       setTimeout(() => setSaveState(BTN.IDLE), 3000)
+      return false
     }
+  }
+
+  const handleQrFile = async (e) => {
+    const file = e.target.files?.[0]
+    // Reset input value so picking the same file again still triggers onChange
+    e.target.value = ''
+    if (!file) return
+    setErrMsg('')
+    try {
+      const compressed = await compressQrToDataUrl(file)
+      setQrDataUrl(compressed)
+      await saveGcashConfig(compressed)
+    } catch (err) {
+      setErrMsg(err?.message || 'Could not load QR image.')
+    }
+  }
+
+  const handleResetQr = async () => {
+    setQrDataUrl('')
+    await saveGcashConfig('')
+  }
+
+  const handleSave = async (e) => {
+    e.preventDefault()
+    await saveGcashConfig(qrDataUrl)
   }
 
   return (
@@ -282,7 +300,7 @@ function GCashRecipientCard({ db }) {
             <button
               type="button"
               className="settings-btn settings-btn--ghost"
-              onClick={() => setQrDataUrl('')}
+              onClick={handleResetQr}
             >
               Reset Default QR
             </button>
